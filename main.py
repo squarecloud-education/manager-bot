@@ -7,6 +7,7 @@ from discord.ext import commands
 from discord import app_commands
 from dotenv import load_dotenv
 from views import SelectAplicacoes
+from db import enviar_app, obter_apps
 
 load_dotenv(override=True)
 BOT_TOKEN = os.getenv("BOT_TOKEN")
@@ -71,16 +72,22 @@ async def deploy(interaction:discord.Interaction, upload_zip:discord.Attachment,
             await interaction.followup.send(f"O arquivo de dependências está ausente. Inclua o `{dependencias_arquivos[linguagem.value]}` no projeto.")
             return
     
-    await square_client.upload_app(File(zip_path))
+    upload_data = await square_client.upload_app(File(zip_path))
+    enviar_app(upload_data, interaction.user)
     os.unlink(zip_path)
     await interaction.followup.send("A aplicação foi enviada para a hospedagem com sucesso.")
 
 @bot.tree.command()
 async def apps(interaction:discord.Interaction):
-    aplicacoes = await square_client.all_apps()
-    if not aplicacoes:
+    user_apps = obter_apps(interaction.user)
+    if not user_apps:
         await interaction.response.send_message(f"Você não tem nenhuma aplicação hospedada.")
         return
+    
+    aplicacoes = []
+    for app in user_apps:
+        app = await square_client.app(app['id'])
+        aplicacoes.append(app)
     
     await interaction.response.defer(ephemeral=True)
     view = discord.ui.View()

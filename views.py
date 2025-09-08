@@ -1,6 +1,7 @@
 import discord
 from discord.ui import Select, Button
 from squarecloud import Application, StatusData
+from db import deletar_app
 
 class EmbedAplicacao(discord.Embed):
     def __init__(self, app:Application, status_app:StatusData):
@@ -47,14 +48,17 @@ class MenuAplicacao(discord.ui.View):
         self.botao_iniciar = Button(label="Iniciar", style=discord.ButtonStyle.green, disabled=status_app.running)
         self.botao_parar = Button(label="Parar", style=discord.ButtonStyle.red, disabled=not status_app.running)
         self.botao_reiniciar = Button(label="Reiniciar", style=discord.ButtonStyle.blurple, disabled=not status_app.running)
+        self.botao_deletar = Button(label='Deletar', style=discord.ButtonStyle.danger, emoji='🗑️', row=2)
 
         self.botao_iniciar.callback = self.iniciar
         self.botao_parar.callback = self.parar
         self.botao_reiniciar.callback = self.reiniciar
+        self.botao_deletar.callback = self.deletar
 
         self.add_item(self.botao_iniciar)
         self.add_item(self.botao_parar)
         self.add_item(self.botao_reiniciar)
+        self.add_item(self.botao_deletar)
 
     
     async def iniciar(self, interaction:discord.Interaction):
@@ -66,14 +70,24 @@ class MenuAplicacao(discord.ui.View):
     async def reiniciar(self, interaction:discord.Interaction):
         await self.executar_acao(interaction, self.botao_reiniciar, "Reiniciando...", self.aplicacao.restart)
 
+    async def deletar(self, interaction:discord.Interaction):
+        await self.executar_acao(interaction, self.botao_deletar, "Deletando...", self.aplicacao.delete)
+
     async def executar_acao(self, interaction:discord.Interaction, botao:Button, label_temp:str, acao):
         for item in self.children:
             if isinstance(item, Button):
                 item.disabled = True
+        
         botao.label = label_temp
         await interaction.response.edit_message(view=self)
 
         await acao()
+
+        if botao == self.botao_deletar:
+            await interaction.message.delete()
+            deletar_app(self.aplicacao.id)
+            return
+
         app_status = await self.aplicacao.status()
         await interaction.message.edit(view=MenuAplicacao(self.aplicacao, app_status), embed=EmbedAplicacao(self.aplicacao, app_status))
 
