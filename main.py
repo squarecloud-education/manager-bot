@@ -6,8 +6,8 @@ from datetime import datetime
 from discord.ext import commands
 from discord import app_commands
 from dotenv import load_dotenv
-from views import SelectAplicacoes
-from db import enviar_app, obter_apps
+from views import SelectAplicacoes, AtivacaoMenu
+from db import enviar_app, obter_apps, verificar_ativacao
 
 load_dotenv(override=True)
 BOT_TOKEN = os.getenv("BOT_TOKEN")
@@ -30,6 +30,9 @@ async def on_ready():
     ]
 )
 async def deploy(interaction:discord.Interaction, upload_zip:discord.Attachment, nome:str, descricao:str|None, memoria:int, linguagem:app_commands.Choice[str], arquivo_principal:str):
+    if not verificar_ativacao(interaction.user):
+        await interaction.response.send_message("Você precisa ativar o bot na sua conta. Use o comando `/gerenciar_ativacao`", ephemeral=True)
+        return
     if memoria < 256:
         await interaction.response.send_message("O mínimo de memória deve ser 256MB.", ephemeral=True)
         return
@@ -79,6 +82,9 @@ async def deploy(interaction:discord.Interaction, upload_zip:discord.Attachment,
 
 @bot.tree.command()
 async def apps(interaction:discord.Interaction):
+    if not verificar_ativacao(interaction.user):
+        await interaction.response.send_message("Você precisa ativar o bot na sua conta. Use o comando `/gerenciar_ativacao`", ephemeral=True)
+        return
     user_apps = obter_apps(interaction.user)
     if not user_apps:
         await interaction.response.send_message(f"Você não tem nenhuma aplicação hospedada.")
@@ -94,5 +100,10 @@ async def apps(interaction:discord.Interaction):
     view.add_item(SelectAplicacoes(aplicacoes))
     await interaction.followup.send("Teste", view=view)
 
+@bot.tree.command()
+async def gerenciar_ativacao(interact:discord.Interaction):
+    await interact.response.defer(ephemeral=True)
+    menu = AtivacaoMenu(interact.user)
+    await interact.followup.send(view=menu)
 
 bot.run(BOT_TOKEN)

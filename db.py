@@ -51,3 +51,10 @@ def deletar_app(id:str):
                                 {'$pull':{
                                     'apps':{'id':id}
                                 }})
+
+def verificar_ativacao(discord_user:Member):
+    usuario = obter_usuario(discord_user)
+    return usuario.get('ativo', False)
+
+def ativar_bot(discord_user:Member):
+    colecao_usuarios.update_one({'discord_id':discord_user.id}, {'$set':{'ativo':True}})

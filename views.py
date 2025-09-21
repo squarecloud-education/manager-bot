@@ -1,7 +1,9 @@
 import discord
 from discord.ui import Select, Button
+from discord import ui
 from squarecloud import Application, StatusData
-from db import deletar_app
+from db import deletar_app, verificar_ativacao, ativar_bot
+from pagamentos import gerar_pagamento, verificar_pagamento
 
 class EmbedAplicacao(discord.Embed):
     def __init__(self, app:Application, status_app:StatusData):
@@ -91,3 +93,43 @@ class MenuAplicacao(discord.ui.View):
         app_status = await self.aplicacao.status()
         await interaction.message.edit(view=MenuAplicacao(self.aplicacao, app_status), embed=EmbedAplicacao(self.aplicacao, app_status))
 
+class AtivacaoMenu(ui.LayoutView):
+    def __init__(self, discord_user:discord.Member):
+        super().__init__()
+        self.discord_user = discord_user
+
+        header = ui.Section(ui.TextDisplay(f"## {discord_user.name}"), accessory=ui.Thumbnail(discord_user.avatar.url))
+        container = ui.Container(header)
+        self.add_item(container)
+
+        if verificar_ativacao(discord_user):
+            container._colour = discord.Colour.green()
+            container.add_item(ui.TextDisplay('> Sua conta está ativada e pronta para uso! ✅'))
+        else:
+            container._colour = discord.Colour.red()
+
+            self.botao_ativar = ui.Button(style=discord.ButtonStyle.green, label="Ativar")
+            self.botao_ativar.callback = self.ativar_callback
+            secao_ativar = ui.Section(ui.TextDisplay("`Você ainda não ativou sua conta.`"), accessory=self.botao_ativar)
+            container.add_item(secao_ativar)
+    
+    async def ativar_callback(self, interaction:discord.Interaction):
+        await interaction.response.defer()
+        await interaction.delete_original_response()
+
+        pagamento_url, referencia = gerar_pagamento(interaction.user)
+
+        pagamento_embed = discord.Embed(color=discord.Colour.red())
+        pagamento_embed.description = f"## Conclua o pagamento no link abaixo:\n{pagamento_url}\n> O bot será ativado assim que detectarmos o pagamento! 😊"
+        pagamento_msg = await interaction.followup.send(embed=pagamento_embed, ephemeral=True)
+
+        pagamento_status = await verificar_pagamento(referencia)
+        if not pagamento_status:
+            pagamento_embed.description = "Tempo limite de pagamento excedido ❌"
+            await pagamento_msg.edit(embed=pagamento_embed)
+            return
+        
+        ativar_bot(interaction.user)
+        pagamento_embed.description = "### Pagamento efetuado com sucesso! ✅"
+        pagamento_embed.color = discord.Colour.green()
+        await pagamento_msg.edit(embed=pagamento_embed)
