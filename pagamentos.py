@@ -1,41 +1,41 @@
-import mercadopago, time, asyncio
+import asyncio, uuid
 from os import getenv
-from discord import Member
-from random import randint
+import mercadopago
+from discord.abc import User
+
+PRECO_ATIVACAO = 50
 
 sdk = mercadopago.SDK(getenv("MP_TOKEN"))
 
-def gerar_pagamento(discord_user:Member):
-    referencia = f"{discord_user.id}_{randint(1, 999999)}"
+
+async def gerar_pagamento(discord_user: User) -> tuple[str, str]:
+    # uuid evita que dois pagamentos do mesmo usuário tenham a mesma referência
+    referencia = f"{discord_user.id}_{uuid.uuid4().hex}"
 
     preferencia_config = {
-        'items':[
+        "items": [
             {
-                'title':'Ativação de Bot Manager',
-                'description':'Ativa o bot',
-                'quantity':1,
-                'currency_id':'BRL',
-                'unit_price':50
+                "title": "Ativação de Bot Manager",
+                "description": "Ativa o bot",
+                "quantity": 1,
+                "currency_id": "BRL",
+                "unit_price": PRECO_ATIVACAO,
             }
         ],
-        'external_reference':referencia
+        "external_reference": referencia,
     }
 
-    resultado = sdk.preference().create(preferencia_config)
-    response = resultado['response']
-    checkout_url = response['init_point']
+    # O SDK do Mercado Pago é síncrono: roda em outra thread para não travar o bot
+    resultado = await asyncio.to_thread(sdk.preference().create, preferencia_config)
+    return resultado["response"]["init_point"], referencia
 
-    return checkout_url, referencia
 
-async def verificar_pagamento(referencia:str, tentativas = 20, cooldown= 15):
-    cont = 1
-    while cont <= tentativas:
-        await asyncio.sleep(cooldown)
-        pagamento_status = sdk.merchant_order().search({'external_reference':referencia})['response']
-        if pagamento_status.get('elements', False):
-            status = pagamento_status['elements'][0]['payments'][-1]['status']
-            return status
-        cont+=1
-        continue
+async def pagamento_aprovado(referencia: str, tentativas: int = 20, intervalo: int = 15) -> bool:
+    for _ in range(tentativas):
+        await asyncio.sleep(intervalo)
+        busca = await asyncio.to_thread(sdk.payment().search, {"external_reference": referencia})
+        # Só "approved" ativa: "pending" (Pix/boleto em aberto) e "rejected" não contam
+        if any(pagamento.get("status") == "approved" for pagamento in busca["response"].get("results", [])):
+            return True
 
     return False

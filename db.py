@@ -1,60 +1,46 @@
-from pymongo import MongoClient
-from dotenv import load_dotenv
+from collections.abc import Iterable
 from os import getenv
-from discord import Member
-from squarecloud.data import UploadData
+from discord.abc import User
+from pymongo import AsyncMongoClient, ReturnDocument
 
-load_dotenv(override=True)
-DATABASE_URL = getenv("DATABASE_URL")
-mongo_client = MongoClient(DATABASE_URL, tlsCAFile="certificate.pem", tlsCertificateKeyFile="certificate.pem")
+# Cliente assíncrono do próprio pymongo: as consultas não travam o bot
+mongo_client = AsyncMongoClient(
+    getenv("DATABASE_URL"), tlsCAFile="certificate.pem", tlsCertificateKeyFile="certificate.pem"
+)
+colecao_usuarios = mongo_client["bot_manager"]["usuarios"]
 
-banco_bot_manager = mongo_client['bot_manager']
-colecao_usuarios = banco_bot_manager['usuarios']
 
-def obter_usuario(discord_user:Member):
-    usuario = colecao_usuarios.find_one({'discord_id':discord_user.id})
-    if not usuario:
-        usuario_dados = {
-            'discord_id':discord_user.id,
-            'name':discord_user.name
-        }
-        colecao_usuarios.insert_one(usuario_dados)
-        return usuario_dados
-    return usuario
+async def obter_usuario(discord_user: User) -> dict:
+    # Upsert atômico: cria o usuário na primeira consulta, sem corrida entre buscar e inserir
+    return await colecao_usuarios.find_one_and_update(
+        {"discord_id": discord_user.id},
+        {"$setOnInsert": {"name": discord_user.name}},
+        upsert=True,
+        return_document=ReturnDocument.AFTER,
+    )
 
-def enviar_app(upload_data:UploadData, discord_user:Member):
-    usuario = obter_usuario(discord_user)
-    if not usuario.get('apps'):
-        usuario['apps'] = []
-    
-    apps = usuario['apps']
-    app_data = {
-        'id':upload_data.id,
-        'name':upload_data.name
-    }
 
-    apps.append(app_data)
-    colecao_usuarios.update_one({'discord_id':discord_user.id},
-                                {'$set':{
-                                    'apps':apps
-                                }})
+async def enviar_app(discord_user: User, app_id: str, nome: str):
+    await colecao_usuarios.update_one(
+        {"discord_id": discord_user.id}, {"$push": {"apps": {"id": app_id, "name": nome}}}
+    )
 
-def obter_apps(discord_user:Member):
-    usuario = obter_usuario(discord_user)
-    if not usuario.get('apps'):
-        return []
-    
-    return usuario['apps']
 
-def deletar_app(id:str):
-    colecao_usuarios.update_one({'apps.id':id},
-                                {'$pull':{
-                                    'apps':{'id':id}
-                                }})
+async def obter_apps(discord_user: User) -> list[dict]:
+    usuario = await obter_usuario(discord_user)
+    return usuario.get("apps", [])
 
-def verificar_ativacao(discord_user:Member):
-    usuario = obter_usuario(discord_user)
-    return usuario.get('ativo', False)
 
-def ativar_bot(discord_user:Member):
-    colecao_usuarios.update_one({'discord_id':discord_user.id}, {'$set':{'ativo':True}})
+async def deletar_apps(discord_user: User, app_ids: Iterable[str]):
+    await colecao_usuarios.update_one(
+        {"discord_id": discord_user.id}, {"$pull": {"apps": {"id": {"$in": list(app_ids)}}}}
+    )
+
+
+async def verificar_ativacao(discord_user: User) -> bool:
+    usuario = await obter_usuario(discord_user)
+    return usuario.get("ativo", False)
+
+
+async def ativar_bot(discord_user: User):
+    await colecao_usuarios.update_one({"discord_id": discord_user.id}, {"$set": {"ativo": True}}, upsert=True)

@@ -1,135 +1,140 @@
 import discord
-from discord.ui import Select, Button
 from discord import ui
-from squarecloud import Application, StatusData
-from db import deletar_app, verificar_ativacao, ativar_bot
-from pagamentos import gerar_pagamento, verificar_pagamento
+from squarecloud import SquareCloudAPIError
+from squarecloud.types import AppSummary, RuntimeStats
+import db
+from pagamentos import gerar_pagamento, pagamento_aprovado
+
+
+def mensagem_de_erro(erro: Exception) -> str:
+    if isinstance(erro, SquareCloudAPIError):
+        return f"A Square Cloud recusou a operação: `{erro.code}`"
+    return "Ocorreu um erro inesperado. Tente novamente."
+
+
+async def avisar(interaction: discord.Interaction, mensagem: str):
+    if interaction.response.is_done():
+        await interaction.followup.send(mensagem, ephemeral=True)
+    else:
+        await interaction.response.send_message(mensagem, ephemeral=True)
+
+
+class AvisaErros:
+    # Mostra o erro para o usuário em vez de deixar a interação falhar em silêncio
+    async def on_error(self, interaction: discord.Interaction, erro: Exception, item: ui.Item):
+        await avisar(interaction, mensagem_de_erro(erro))
+        if not isinstance(erro, SquareCloudAPIError):
+            await super().on_error(interaction, erro, item)
+
+
+class ViewComAviso(AvisaErros, ui.View):
+    pass
+
 
 class EmbedAplicacao(discord.Embed):
-    def __init__(self, app:Application, status_app:StatusData):
-        super().__init__()
-        self.title = app.name
-        descricao = [
-            f"```{app.desc}```" if app.desc else "",
-            "🟢`Online`" if status_app.running else "🔴`Offline`"
-        ]
-        descricao = "\n".join(descricao)
-        self.description= descricao
-        self.add_field(name="CPU", value=status_app.cpu)
-        self.add_field(name="RAM", value=status_app.ram)
-        self.add_field(name="Armazenamento", value=status_app.storage)
-        self.add_field(name="Rede Total", value=status_app.network['total'])
+    def __init__(self, app: AppSummary, status: RuntimeStats):
+        descricao = [f"```{app['desc']}```"] if app.get("desc") else []
+        descricao.append("🟢`Online`" if status["running"] else "🔴`Offline`")
+        super().__init__(title=app["name"], description="\n".join(descricao))
+        self.add_field(name="CPU", value=status["cpu"])
+        self.add_field(name="RAM", value=status["ram"])
+        self.add_field(name="Armazenamento", value=status["storage"])
+        self.add_field(name="Rede Total", value=status["network"]["total"])
 
 
-class SelectAplicacoes(Select):
-    def __init__(self, aplicacoes:list[Application]):
-        self.aplicacoes = aplicacoes
-        opcoes = []
-        for app in aplicacoes:
-            opcoes.append(discord.SelectOption(label=app.name, value=app.id))
-        
+class SelectAplicacoes(ui.Select):
+    def __init__(self, aplicacoes: list[AppSummary]):
+        # O Discord aceita no máximo 25 opções por menu
+        self.aplicacoes = {app["id"]: app for app in aplicacoes[:25]}
+        opcoes = [discord.SelectOption(label=app["name"], value=app_id) for app_id, app in self.aplicacoes.items()]
         super().__init__(placeholder="Selecione uma aplicação", options=opcoes)
-    
-    async def callback(self, interact:discord.Interaction):
-        app_escolhido = self.values[0]
-        for app in self.aplicacoes:
-            if app.id == app_escolhido:
-                app_escolhido = app
-        
-        app_status = await app_escolhido.status()
-        view = MenuAplicacao(app_escolhido, app_status)
 
-        await interact.response.send_message(embed=EmbedAplicacao(app_escolhido, app_status), view=view)
+    async def callback(self, interaction: discord.Interaction):
+        app = self.aplicacoes[self.values[0]]
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        status = await interaction.client.square.apps.status(app["id"])
+        # Efêmero: só o dono da aplicação vê (e pode clicar) os botões
+        await interaction.followup.send(embed=EmbedAplicacao(app, status), view=MenuAplicacao(app, status), ephemeral=True)
 
-class MenuAplicacao(discord.ui.View):
-    def __init__(self, app:Application, status_app:StatusData):
+
+class MenuAplicacao(ViewComAviso):
+    def __init__(self, app: AppSummary, status: RuntimeStats):
+        super().__init__(timeout=600)
         self.aplicacao = app
-        self.client = app.client
-        super().__init__()
+        rodando = status["running"]
+        self.iniciar.disabled = rodando
+        self.parar.disabled = not rodando
+        self.reiniciar.disabled = not rodando
 
-        self.botao_iniciar = Button(label="Iniciar", style=discord.ButtonStyle.green, disabled=status_app.running)
-        self.botao_parar = Button(label="Parar", style=discord.ButtonStyle.red, disabled=not status_app.running)
-        self.botao_reiniciar = Button(label="Reiniciar", style=discord.ButtonStyle.blurple, disabled=not status_app.running)
-        self.botao_deletar = Button(label='Deletar', style=discord.ButtonStyle.danger, emoji='🗑️', row=2)
+    @ui.button(label="Iniciar", style=discord.ButtonStyle.green)
+    async def iniciar(self, interaction: discord.Interaction, botao: ui.Button):
+        await self.executar_acao(interaction, botao, "Iniciando...", interaction.client.square.apps.start)
 
-        self.botao_iniciar.callback = self.iniciar
-        self.botao_parar.callback = self.parar
-        self.botao_reiniciar.callback = self.reiniciar
-        self.botao_deletar.callback = self.deletar
+    @ui.button(label="Parar", style=discord.ButtonStyle.red)
+    async def parar(self, interaction: discord.Interaction, botao: ui.Button):
+        await self.executar_acao(interaction, botao, "Parando...", interaction.client.square.apps.stop)
 
-        self.add_item(self.botao_iniciar)
-        self.add_item(self.botao_parar)
-        self.add_item(self.botao_reiniciar)
-        self.add_item(self.botao_deletar)
+    @ui.button(label="Reiniciar", style=discord.ButtonStyle.blurple)
+    async def reiniciar(self, interaction: discord.Interaction, botao: ui.Button):
+        await self.executar_acao(interaction, botao, "Reiniciando...", interaction.client.square.apps.restart)
 
-    
-    async def iniciar(self, interaction:discord.Interaction):
-        await self.executar_acao(interaction, self.botao_iniciar, "Iniciando...", self.aplicacao.start)
+    @ui.button(label="Deletar", style=discord.ButtonStyle.danger, emoji="🗑️", row=1)
+    async def deletar(self, interaction: discord.Interaction, botao: ui.Button):
+        await self.executar_acao(interaction, botao, "Deletando...", interaction.client.square.apps.delete)
 
-    async def parar(self, interaction:discord.Interaction):
-        await self.executar_acao(interaction, self.botao_parar, "Parando...", self.aplicacao.stop)
-
-    async def reiniciar(self, interaction:discord.Interaction):
-        await self.executar_acao(interaction, self.botao_reiniciar, "Reiniciando...", self.aplicacao.restart)
-
-    async def deletar(self, interaction:discord.Interaction):
-        await self.executar_acao(interaction, self.botao_deletar, "Deletando...", self.aplicacao.delete)
-
-    async def executar_acao(self, interaction:discord.Interaction, botao:Button, label_temp:str, acao):
+    async def executar_acao(self, interaction: discord.Interaction, botao: ui.Button, label_temp: str, acao):
         for item in self.children:
-            if isinstance(item, Button):
-                item.disabled = True
-        
+            item.disabled = True
         botao.label = label_temp
         await interaction.response.edit_message(view=self)
 
-        await acao()
+        app_id = self.aplicacao["id"]
+        await acao(app_id)
 
-        if botao == self.botao_deletar:
-            await interaction.message.delete()
-            deletar_app(self.aplicacao.id)
+        if botao is self.deletar:
+            await db.deletar_apps(interaction.user, [app_id])
+            await interaction.delete_original_response()
             return
 
-        app_status = await self.aplicacao.status()
-        await interaction.message.edit(view=MenuAplicacao(self.aplicacao, app_status), embed=EmbedAplicacao(self.aplicacao, app_status))
+        status = await interaction.client.square.apps.status(app_id)
+        await interaction.edit_original_response(
+            embed=EmbedAplicacao(self.aplicacao, status), view=MenuAplicacao(self.aplicacao, status)
+        )
 
-class AtivacaoMenu(ui.LayoutView):
-    def __init__(self, discord_user:discord.Member):
+
+class AtivacaoMenu(AvisaErros, ui.LayoutView):
+    def __init__(self, discord_user: discord.abc.User, ativo: bool):
         super().__init__()
-        self.discord_user = discord_user
+        header = ui.Section(
+            ui.TextDisplay(f"## {discord_user.name}"), accessory=ui.Thumbnail(discord_user.display_avatar.url)
+        )
+        container = ui.Container(header, accent_colour=discord.Colour.green() if ativo else discord.Colour.red())
 
-        header = ui.Section(ui.TextDisplay(f"## {discord_user.name}"), accessory=ui.Thumbnail(discord_user.avatar.url))
-        container = ui.Container(header)
+        if ativo:
+            container.add_item(ui.TextDisplay("> Sua conta está ativada e pronta para uso! ✅"))
+        else:
+            botao_ativar = ui.Button(style=discord.ButtonStyle.green, label="Ativar")
+            botao_ativar.callback = self.ativar_callback
+            container.add_item(ui.Section(ui.TextDisplay("`Você ainda não ativou sua conta.`"), accessory=botao_ativar))
+
         self.add_item(container)
 
-        if verificar_ativacao(discord_user):
-            container._colour = discord.Colour.green()
-            container.add_item(ui.TextDisplay('> Sua conta está ativada e pronta para uso! ✅'))
-        else:
-            container._colour = discord.Colour.red()
-
-            self.botao_ativar = ui.Button(style=discord.ButtonStyle.green, label="Ativar")
-            self.botao_ativar.callback = self.ativar_callback
-            secao_ativar = ui.Section(ui.TextDisplay("`Você ainda não ativou sua conta.`"), accessory=self.botao_ativar)
-            container.add_item(secao_ativar)
-    
-    async def ativar_callback(self, interaction:discord.Interaction):
+    async def ativar_callback(self, interaction: discord.Interaction):
         await interaction.response.defer()
         await interaction.delete_original_response()
 
-        pagamento_url, referencia = gerar_pagamento(interaction.user)
+        pagamento_url, referencia = await gerar_pagamento(interaction.user)
 
         pagamento_embed = discord.Embed(color=discord.Colour.red())
         pagamento_embed.description = f"## Conclua o pagamento no link abaixo:\n{pagamento_url}\n> O bot será ativado assim que detectarmos o pagamento! 😊"
         pagamento_msg = await interaction.followup.send(embed=pagamento_embed, ephemeral=True)
 
-        pagamento_status = await verificar_pagamento(referencia)
-        if not pagamento_status:
+        if not await pagamento_aprovado(referencia):
             pagamento_embed.description = "Tempo limite de pagamento excedido ❌"
             await pagamento_msg.edit(embed=pagamento_embed)
             return
-        
-        ativar_bot(interaction.user)
+
+        await db.ativar_bot(interaction.user)
         pagamento_embed.description = "### Pagamento efetuado com sucesso! ✅"
         pagamento_embed.color = discord.Colour.green()
         await pagamento_msg.edit(embed=pagamento_embed)
