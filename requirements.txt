@@ -1,5 +1,5 @@
-squarecloud-api~=5.0
+squarecloud-api~=5.1
 discord.py~=2.7
-pymongo~=4.18
-mercadopago~=3.6
+pymongo~=4.20
+mercadopago~=3.7
 python-dotenv~=1.2
